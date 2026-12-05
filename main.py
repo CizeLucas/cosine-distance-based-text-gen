@@ -79,40 +79,89 @@ QUESTION_STARTERS = {
     "Où": "D'après les discours, ",
 }
 
+ACCENT_MAP = str.maketrans({
+    "à": "a", "â": "a", "ä": "a",
+    "é": "e", "è": "e", "ê": "e", "ë": "e",
+    "î": "i", "ï": "i",
+    "ô": "o", "ö": "o",
+    "ù": "u", "û": "u", "ü": "u",
+    "ç": "c", "œ": "oe", "æ": "ae",
+})
 
+IRREGULAR_VERBS = {
+    # être / avoir
+    "suis": "etre", "es": "etre", "est": "etre", "sommes": "etre", "etes": "etre", "sont": "etre",
+    "etais": "etre", "etait": "etre", "etaient": "etre", "sera": "etre", "seront": "etre", "ete": "etre",
+    "ai": "avoir", "as": "avoir", "avons": "avoir", "avez": "avoir", "ont": "avoir",
+    "avais": "avoir", "avait": "avoir", "avaient": "avoir", "aura": "avoir", "auront": "avoir",
+    # faire / aller / pouvoir / devoir / vouloir / prendre
+    "fais": "faire", "fait": "faire", "faisons": "faire", "faites": "faire", "font": "faire", "fera": "faire",
+    "vais": "aller", "vas": "aller", "va": "aller", "allons": "aller", "allez": "aller", "vont": "aller",
+    "peux": "pouvoir", "peut": "pouvoir", "pouvons": "pouvoir", "pouvez": "pouvoir", "peuvent": "pouvoir",
+    "dois": "devoir", "doit": "devoir", "devons": "devoir", "devez": "devoir", "doivent": "devoir",
+    "veux": "vouvoir", "veut": "vouloir", "voulons": "vouloir", "voulez": "vouloir", "veulent": "vouloir",
+    "prends": "prendre", "prend": "prendre", "prenons": "prendre", "prenez": "prendre", "prennent": "prendre",
+}
+
+# Ordered from longest suffix to shortest to avoid partial stripping
+VERB_SUFFIXES = (
+    "erions", "eriez", "erons", "eront", "aient", "asses", "issions", "issiez",
+    "erais", "erait", "erent", "ions", "iez", "ons", "ez", "ent", "ais", "ait", "ant",
+)
 
 # =====================================================================
 # 2. Text cleaning
 # =====================================================================
 
 def load_stop_words(path: Path) -> set[str]:
-    """Read a file with one stop word per line and return a set.
-    Source: https://github.com/stopwords-iso/stopwords-fr"""
+    """Read stop words and normalize them without accents."""
     with open(path, encoding="utf-8") as f:
-        return {line.strip().lower() for line in f if line.strip()}
-
+        return {remove_accents(line.strip().lower()) for line in f if line.strip()}
 
 STOP_WORDS = load_stop_words(STOP_WORDS_FILE)
 
 
 def clean_text(text: str) -> str:
-    """Lowercase, expand abbreviations/contractions, remove punctuation and numbers."""
-    text = text.replace("\x9c", "oe").lower()  # Deals with "œ" in Hollande's file
+    """Lowercase, expand abbreviations/contractions, remove accents, punctuation, and digits."""
+    text = text.replace("\x9c", "oe").lower()
     text = ABBREVIATION_PATTERN.sub(lambda m: ABBREVIATIONS[m.group(1) or m.group(2)], text)
     text = CONTRACTION_PATTERN.sub(lambda m: CONTRACTIONS[m.group(1)] + " ", text)
-    text = re.sub(r"[^\w\s]|_|\d+", " ", text)  # punctuation, underscores and numbers -> space
+    text = remove_accents(text)
+    text = re.sub(r"[^\w\s]|_|\d+", " ", text)
     text = re.sub(r"\s+", " ", text).strip()
     return text
-
 
 def remove_stop_words(words: list[str], stop_words: set[str] = STOP_WORDS) -> list[str]:
     """Return a new list without the stop words."""
     return [w for w in words if w not in stop_words]
 
+def normalize_verb(word: str) -> str:
+    """Normalize common conjugated French verbs to their base/infinitive form."""
+    if word in IRREGULAR_VERBS:
+        return IRREGULAR_VERBS[word]
+
+    # Only strip suffixes on words long enough to keep a meaningful stem
+    for suffix in VERB_SUFFIXES:
+        if word.endswith(suffix) and len(word) - len(suffix) >= 4:
+            return word[: -len(suffix)] + "er"
+
+    return word
+
+
+def remove_accents(text: str) -> str:
+    """Replace French accented characters with their unaccented equivalents."""
+    return text.translate(ACCENT_MAP)
 
 def tokenize(text: str, stop_words: set[str] = STOP_WORDS) -> list[str]:
-    """Clean a raw text (speech or question) and return its meaningful words."""
-    return remove_stop_words(clean_text(text).split(), stop_words)
+    """Clean text, remove stop words, and normalize conjugated verbs."""
+    words = remove_stop_words(clean_text(text).split(), stop_words)
+    return [normalize_verb(w) for w in words]
+
+
+def tf(text: str) -> dict[str, int]:
+    """Count occurrences of each normalized non-stop word in a cleaned text."""
+    words = remove_stop_words(text.split())
+    return dict(Counter(normalize_verb(w) for w in words))
 
 
 # =====================================================================
