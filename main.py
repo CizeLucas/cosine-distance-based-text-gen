@@ -12,12 +12,15 @@ File layout (sections, in order):
     5. Corpus (everything computed once for a set of documents)
     6. Part I features
     7. Chatbot (Part II)
-    8. Menus
+    8. Menus & Topics (Part III)
 """
+
+from __future__ import annotations
 
 import math
 import os
 import re
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -31,6 +34,21 @@ CLEANED_DIR = Path("./cleaned")
 STOP_WORDS_FILE = Path("./stopwords-fr.txt")
 
 CLEANED_PREFIX = "cleaned_"
+
+TOPICS = {
+    "1": {
+        "name": "Presidential Speeches",
+        "raw_dir": SPEECHES_DIR,
+        "cleaned_dir": CLEANED_DIR,
+        "has_part_one": True,
+    },
+    "2": {
+        "name": "UNESCO SDG 13 - Climate Action",
+        "raw_dir": Path("./topics/sdg13_climate"),
+        "cleaned_dir": Path("./cleaned_sdg13"),
+        "has_part_one": False,
+    },
+}
 
 PRESIDENT_FIRST_NAMES = {
     "Chirac": "Jacques",
@@ -99,7 +117,7 @@ IRREGULAR_VERBS = {
     "vais": "aller", "vas": "aller", "va": "aller", "allons": "aller", "allez": "aller", "vont": "aller",
     "peux": "pouvoir", "peut": "pouvoir", "pouvons": "pouvoir", "pouvez": "pouvoir", "peuvent": "pouvoir",
     "dois": "devoir", "doit": "devoir", "devons": "devoir", "devez": "devoir", "doivent": "devoir",
-    "veux": "vouvoir", "veut": "vouloir", "voulons": "vouloir", "voulez": "vouloir", "veulent": "vouloir",
+    "veux": "vouloir", "veut": "vouloir", "voulons": "vouloir", "voulez": "vouloir", "veulent": "vouloir",
     "prends": "prendre", "prend": "prendre", "prenons": "prendre", "prenez": "prendre", "prennent": "prendre",
 }
 
@@ -109,14 +127,21 @@ VERB_SUFFIXES = (
     "erais", "erait", "erent", "ions", "iez", "ons", "ez", "ent", "ais", "ait", "ant",
 )
 
+
 # =====================================================================
 # 2. Text cleaning
 # =====================================================================
+
+def remove_accents(text: str) -> str:
+    """Replace French accented characters with their unaccented equivalents."""
+    return text.translate(ACCENT_MAP)
+
 
 def load_stop_words(path: Path) -> set[str]:
     """Read stop words and normalize them without accents."""
     with open(path, encoding="utf-8") as f:
         return {remove_accents(line.strip().lower()) for line in f if line.strip()}
+
 
 STOP_WORDS = load_stop_words(STOP_WORDS_FILE)
 
@@ -131,9 +156,11 @@ def clean_text(text: str) -> str:
     text = re.sub(r"\s+", " ", text).strip()
     return text
 
+
 def remove_stop_words(words: list[str], stop_words: set[str] = STOP_WORDS) -> list[str]:
     """Return a new list without the stop words."""
     return [w for w in words if w not in stop_words]
+
 
 def normalize_verb(word: str) -> str:
     """Normalize common conjugated French verbs to their base/infinitive form."""
@@ -148,20 +175,10 @@ def normalize_verb(word: str) -> str:
     return word
 
 
-def remove_accents(text: str) -> str:
-    """Replace French accented characters with their unaccented equivalents."""
-    return text.translate(ACCENT_MAP)
-
 def tokenize(text: str, stop_words: set[str] = STOP_WORDS) -> list[str]:
     """Clean text, remove stop words, and normalize conjugated verbs."""
     words = remove_stop_words(clean_text(text).split(), stop_words)
     return [normalize_verb(w) for w in words]
-
-
-def tf(text: str) -> dict[str, int]:
-    """Count occurrences of each normalized non-stop word in a cleaned text."""
-    words = remove_stop_words(text.split())
-    return dict(Counter(normalize_verb(w) for w in words))
 
 
 # =====================================================================
@@ -184,7 +201,7 @@ def write_file(path: Path, content: str) -> None:
 
 
 def create_cleaned_files(raw_dir: Path, cleaned_dir: Path) -> None:
-    """Write a cleaned copy (lowercase, no punctuation) of every raw .txt file."""
+    """Write a cleaned copy (lowercase, no punctuation, no accents) of every raw .txt file."""
     cleaned_dir.mkdir(parents=True, exist_ok=True)
     for file_name in list_of_files(raw_dir, ".txt"):
         cleaned = clean_text(read_file(raw_dir / file_name))
@@ -206,8 +223,9 @@ def president_name(file_name: str) -> str:
 # =====================================================================
 
 def tf(text: str) -> dict[str, int]:
-    """Count occurrences of each (non stop) word in a cleaned text."""
-    return dict(Counter(remove_stop_words(text.split())))
+    """Count occurrences of each normalized non-stop word in a cleaned text."""
+    words = remove_stop_words(text.split())
+    return dict(Counter(normalize_verb(w) for w in words))
 
 
 def idf(document_tfs: list[dict[str, int]]) -> dict[str, float]:
@@ -227,15 +245,14 @@ def tf_idf_matrix(vocabulary: list[str], document_tfs: list[dict[str, int]],
 
 
 def transpose(matrix: list[list[float]]) -> list[list[float]]:
+    if not matrix or not matrix[0]:
+        return []
     return [[row[j] for row in matrix] for j in range(len(matrix[0]))]
 
 
 # =====================================================================
 # 5. Corpus
 # =====================================================================
-# Everything the features and the chatbot need about a set of documents is
-# computed once and stored in a dict. To support several topics later (bonus),
-# build one corpus per topic folder and pass the selected one to the menus.
 
 def build_corpus(name: str, raw_dir: Path, cleaned_dir: Path) -> dict:
     create_cleaned_files(raw_dir, cleaned_dir)
@@ -261,7 +278,6 @@ def build_corpus(name: str, raw_dir: Path, cleaned_dir: Path) -> dict:
 # =====================================================================
 # 6. Part I features
 # =====================================================================
-# Each feature takes the corpus and prints its result.
 
 def show_presidents(corpus: dict) -> None:
     names = sorted({president_name(f) for f in corpus["file_names"]})
@@ -324,20 +340,21 @@ def presidents_using(corpus: dict, words: list[str]) -> set[str]:
 
 def show_climate_and_ecology(corpus: dict) -> None:
     climate = presidents_using(corpus, ["climat", "climatique"])
-    ecology = presidents_using(corpus, ["écologie", "écologique"])
+    ecology = presidents_using(corpus, ["ecologie", "ecologique"])
     print(f"Climate: {climate or 'nobody'}")
     print(f"Ecology: {ecology or 'nobody'}")
     print(f"Both:    {(climate & ecology) or 'nobody'}")
 
 
 # =====================================================================
-#  Part II
+# 7. Chatbot (Part II)
 # =====================================================================
 
 # 1. Tokenising the Question
 def tokenise_question(question: str, stop_words: set[str]) -> list[str]:
     """Apply the same preprocessing as the corpus to a user question."""
     return tokenize(question, stop_words)
+
 
 # 2. Finding Question Words in the Corpus
 def find_question_words_in_corpus(
@@ -348,7 +365,8 @@ def find_question_words_in_corpus(
     question_words = tokenise_question(question, stop_words)
     return [word for word in question_words if word in vocabulary]
 
-# 3. Calculating the Question’s TF-IDF Vector
+
+# 3. Calculating the Question's TF-IDF Vector
 def calculate_question_tfidf(
     question: str,
     word_list: list[str],
@@ -360,7 +378,8 @@ def calculate_question_tfidf(
     question_tf = Counter(question_words)
     return [question_tf.get(word, 0) * idf_scores[word] for word in word_list]
 
-# ---- 4. Calculating Similarity --------
+
+# 4. Calculating Similarity
 def dot_product(vec_a: list[float], vec_b: list[float]) -> float:
     """Compute the dot product of two vectors of equal length."""
     if len(vec_a) != len(vec_b):
@@ -380,6 +399,7 @@ def cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
         return 0.0
     return dot_product(vec_a, vec_b) / norm_product
 
+
 # 5. Finding the Most Relevant Document
 def find_most_relevant_document(
     corpus: dict,
@@ -388,7 +408,7 @@ def find_most_relevant_document(
 ) -> str | None:
     best_doc = None
     best_score = 0.0
-    doc_vectors = transpose(corpus["matrix"]) 
+    doc_vectors = transpose(corpus["matrix"])
 
     for doc, doc_vector in zip(doc_names, doc_vectors):
         score = cosine_similarity(question_vector, doc_vector)
@@ -396,8 +416,8 @@ def find_most_relevant_document(
             best_score = score
             best_doc = doc
 
-    return best_doc # The returned name refers to a file in “./cleaned”
-# function that identifies the corresponding file in “./speeches” is raw_file_name() in part 1.3
+    return best_doc  # Refers to a file in ./cleaned; map to raw with raw_file_name()
+
 
 # 6. Generating a Response
 def get_highest_tfidf_word_in_question(
@@ -414,18 +434,22 @@ def get_highest_tfidf_word_in_question(
     best_index = question_vector.index(max_score)
     return vocabulary[best_index]
 
+
 def get_sentence_with_highest_word_tfidf(
-        file_name: str, target_word: str, speeches_dir: Path=SPEECHES_DIR
-        )-> str|None:
-    if file_name != None:
-        text = read_file(speeches_dir/file_name)
+    file_name: str,
+    target_word: str,
+    speeches_dir: Path = SPEECHES_DIR,
+) -> str | None:
+    if file_name is not None:
+        text = read_file(speeches_dir / file_name)
         sentences = text.split(".")
 
-        for sentece in sentences:
-            words_sentece = clean_text(sentece).split()
-            if target_word in words_sentece:
-                return sentece.strip() + "."
+        for sentence in sentences:
+            words_sentence = tokenize(sentence)
+            if target_word in words_sentence:
+                return sentence.strip() + "."
     return None
+
 
 # 7. Refining a Response
 def refine_response(question: str, raw_sentence: str) -> str:
@@ -434,7 +458,6 @@ def refine_response(question: str, raw_sentence: str) -> str:
     if not sentence:
         return ""
 
-    # Check if the question starts with any known starter (case-insensitive)
     question_lower = question.strip().lower()
     starter_prefix = ""
     for starter, template in QUESTION_STARTERS.items():
@@ -443,7 +466,6 @@ def refine_response(question: str, raw_sentence: str) -> str:
             break
 
     if starter_prefix:
-        # Lowercase the start of the extracted sentence when the starter ends with a comma
         if starter_prefix.endswith(", "):
             sentence = sentence[0].lower() + sentence[1:]
         else:
@@ -452,14 +474,13 @@ def refine_response(question: str, raw_sentence: str) -> str:
     else:
         response = sentence[0].upper() + sentence[1:]
 
-    # Guarantee capital first letter and a full stop at the end
     response = response[0].upper() + response[1:]
     if response[-1] not in ".!?":
         response += "."
 
     return response
 
-# ----------------------------------------------------------
+
 def answer_question(question: str, corpus: dict) -> str:
     """Run the full Part II pipeline and return the refined answer."""
     question_vector = calculate_question_tfidf(
@@ -492,20 +513,22 @@ def answer_question(question: str, corpus: dict) -> str:
 
     return refine_response(question, sentence)
 
+
 def chatbot_mode(corpus: dict) -> None:
     print(f"\nChatbot mode ({corpus['name']}). Press Enter on an empty line to go back.")
     while True:
         question = input("\nYou: ").strip()
         if not question:
             return
-        print(f"Bot: {answer_question(question, corpus)}")
+        start = time.perf_counter()
+        answer = answer_question(question, corpus)
+        elapsed = time.perf_counter() - start
+        print(f"Bot ({elapsed:.4f}s): {answer}")
 
 
 # =====================================================================
-# 8. Menus
+# 8. Menus & Topics (Part III)
 # =====================================================================
-# A menu is a title and a list of (label, function) pairs. Every function
-# receives the corpus. Adding an option = adding one line to a list.
 
 PART_ONE_OPTIONS = [
     ("Display the presidents (with first names)", show_presidents),
@@ -539,22 +562,56 @@ def part_one_menu(corpus: dict) -> None:
     run_menu("Part I features", PART_ONE_OPTIONS, corpus)
 
 
-MAIN_OPTIONS = [
-    ("Access the Part I features", part_one_menu),
-    ("Enter chatbot mode", chatbot_mode),
-]
+def select_topic() -> dict | None:
+    """Let the user choose a topic and build its corpus."""
+    print("\n===== Select a Topic =====")
+    for key, info in TOPICS.items():
+        print(f"{key}. {info['name']}")
+    print("0. Quit")
+
+    while True:
+        choice = input("Your choice: ").strip()
+        if choice == "0":
+            return None
+        if choice in TOPICS:
+            info = TOPICS[choice]
+            if not info["raw_dir"].exists() or not list_of_files(info["raw_dir"], ".txt"):
+                print(f"No .txt files found in '{info['raw_dir']}'. Please add files there first.")
+                continue
+            print(f"\nLoading '{info['name']}'...")
+            start = time.perf_counter()
+            corpus = build_corpus(info["name"], info["raw_dir"], info["cleaned_dir"])
+            corpus["has_part_one"] = info["has_part_one"]
+            elapsed = time.perf_counter() - start
+            print(
+                f"Loaded {len(corpus['file_names'])} documents and "
+                f"{len(corpus['vocabulary'])} unique words in {elapsed:.4f}s."
+            )
+            return corpus
+        print("Invalid choice, please try again.")
 
 
 def main() -> None:
-    print("Loading the corpus...")
-    corpus = build_corpus("Presidential speeches", SPEECHES_DIR, CLEANED_DIR)
-    print(f"{len(corpus['file_names'])} documents, {len(corpus['vocabulary'])} unique words.")
-
     try:
-        run_menu(f"My First Chatbot - {corpus['name']}", MAIN_OPTIONS, corpus, exit_label="Quit")
+        while True:
+            corpus = select_topic()
+            if corpus is None:
+                break
+
+            options = []
+            if corpus.get("has_part_one"):
+                options.append(("Access the Part I features", part_one_menu))
+            options.append(("Enter chatbot mode", chatbot_mode))
+
+            run_menu(
+                f"My First Chatbot - {corpus['name']}",
+                options,
+                corpus,
+                exit_label="Change topic",
+            )
     except (KeyboardInterrupt, EOFError):
         print()
-    print("À bientôt :)")
+    print("Goodbye! :)")
 
 
 if __name__ == "__main__":
