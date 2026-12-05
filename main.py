@@ -1,0 +1,348 @@
+"""
+Project 1 / My First Chatbot
+Cizé Lucas and Pâmela Maria
+
+Run with:  python main.py
+
+File layout (sections, in order):
+    1. Settings
+    2. Text cleaning
+    3. File reading / writing
+    4. TF-IDF
+    5. Corpus (everything computed once for a set of documents)
+    6. Part I features
+    7. Chatbot (Part II)
+    8. Menus
+"""
+
+import math
+import os
+import re
+from collections import Counter
+from pathlib import Path
+
+
+# =====================================================================
+# 1. Settings
+# =====================================================================
+
+SPEECHES_DIR = Path("./speeches")
+CLEANED_DIR = Path("./cleaned")
+STOP_WORDS_FILE = Path("./stopwords-fr.txt")
+
+CLEANED_PREFIX = "cleaned_"
+
+PRESIDENT_FIRST_NAMES = {
+    "Chirac": "Jacques",
+    "Giscard dEstaing": "Valéry",
+    "Hollande": "François",
+    "Macron": "Emmanuel",
+    "Mitterrand": "François",
+    "Sarkozy": "Nicolas",
+}
+
+# Contractions such as "qu'" or "l'" are expanded before punctuation is removed
+CONTRACTIONS = {
+    "qu": "que", "j": "je", "d": "de", "n": "ne",
+    "s": "se", "c": "ce", "m": "me", "t": "te", "l": "le",  # l' -> le (always masculine)
+    "jusqu": "jusque", "lorsqu": "lorsque", "puisqu": "puisque",
+}
+
+ABBREVIATIONS = {
+    "m": "monsieur", "mm": "messieurs",
+    "mme": "madame", "mmes": "mesdames",
+    "mlle": "mademoiselle", "dr": "docteur",
+}
+
+ABBREVIATION_PATTERN = re.compile(r"\b(?:(mmes|mme|mlle|dr)\.?|(mm|m)\.)(?=\s|$)")
+CONTRACTION_PATTERN = re.compile(r"\b(" + "|".join(CONTRACTIONS) + r")['’]")
+
+
+# =====================================================================
+# 2. Text cleaning
+# =====================================================================
+
+def load_stop_words(path: Path) -> set[str]:
+    """Read a file with one stop word per line and return a set.
+    Source: https://github.com/stopwords-iso/stopwords-fr"""
+    with open(path, encoding="utf-8") as f:
+        return {line.strip().lower() for line in f if line.strip()}
+
+
+STOP_WORDS = load_stop_words(STOP_WORDS_FILE)
+
+
+def clean_text(text: str) -> str:
+    """Lowercase, expand abbreviations/contractions, remove punctuation and numbers."""
+    text = text.replace("\x9c", "oe").lower()  # Deals with "œ" in Hollande's file
+    text = ABBREVIATION_PATTERN.sub(lambda m: ABBREVIATIONS[m.group(1) or m.group(2)], text)
+    text = CONTRACTION_PATTERN.sub(lambda m: CONTRACTIONS[m.group(1)] + " ", text)
+    text = re.sub(r"[^\w\s]|_|\d+", " ", text)  # punctuation, underscores and numbers -> space
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def remove_stop_words(words: list[str], stop_words: set[str] = STOP_WORDS) -> list[str]:
+    """Return a new list without the stop words."""
+    return [w for w in words if w not in stop_words]
+
+
+def tokenize(text: str) -> list[str]:
+    """Clean a raw text (speech or question) and return its meaningful words."""
+    return remove_stop_words(clean_text(text).split())
+
+
+# =====================================================================
+# 3. File reading / writing
+# =====================================================================
+
+def list_of_files(directory: Path, extension: str) -> list[str]:
+    """Sorted so the documents are always read in the same order."""
+    return sorted(f for f in os.listdir(directory) if f.endswith(extension))
+
+
+def read_file(path: Path) -> str:
+    with open(path, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+def write_file(path: Path, content: str) -> None:
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(content)
+
+
+def create_cleaned_files(raw_dir: Path, cleaned_dir: Path) -> None:
+    """Write a cleaned copy (lowercase, no punctuation) of every raw .txt file."""
+    cleaned_dir.mkdir(parents=True, exist_ok=True)
+    for file_name in list_of_files(raw_dir, ".txt"):
+        cleaned = clean_text(read_file(raw_dir / file_name))
+        write_file(cleaned_dir / (CLEANED_PREFIX + file_name), cleaned)
+
+
+def raw_file_name(cleaned_file_name: str) -> str:
+    """'cleaned_Nomination_Macron.txt' -> 'Nomination_Macron.txt'"""
+    return cleaned_file_name.removeprefix(CLEANED_PREFIX)
+
+
+def president_name(file_name: str) -> str:
+    """'Nomination_Chirac1.txt' or 'cleaned_Nomination_Chirac1.txt' -> 'Chirac'"""
+    return re.sub(r"^(?:cleaned_)?Nomination_(.*?)\d*\.txt$", r"\1", file_name)
+
+
+# =====================================================================
+# 4. TF-IDF
+# =====================================================================
+
+def tf(text: str) -> dict[str, int]:
+    """Count occurrences of each (non stop) word in a cleaned text."""
+    return dict(Counter(remove_stop_words(text.split())))
+
+
+def idf(document_tfs: list[dict[str, int]]) -> dict[str, float]:
+    """IDF(word) = log10(number of documents / number of documents containing the word)"""
+    document_count = len(document_tfs)
+    document_frequency = Counter()
+    for document_tf in document_tfs:
+        document_frequency.update(document_tf.keys())  # once per document
+    return {word: math.log10(document_count / count) for word, count in document_frequency.items()}
+
+
+def tf_idf_matrix(vocabulary: list[str], document_tfs: list[dict[str, int]],
+                  idf_scores: dict[str, float]) -> list[list[float]]:
+    """One row per word (vocabulary order), one column per document."""
+    return [[document_tf.get(word, 0) * idf_scores[word] for document_tf in document_tfs]
+            for word in vocabulary]
+
+
+def transpose(matrix: list[list[float]]) -> list[list[float]]:
+    return [[row[j] for row in matrix] for j in range(len(matrix[0]))]
+
+
+# =====================================================================
+# 5. Corpus
+# =====================================================================
+# Everything the features and the chatbot need about a set of documents is
+# computed once and stored in a dict. To support several topics later (bonus),
+# build one corpus per topic folder and pass the selected one to the menus.
+
+def build_corpus(name: str, raw_dir: Path, cleaned_dir: Path) -> dict:
+    create_cleaned_files(raw_dir, cleaned_dir)
+
+    file_names = list_of_files(cleaned_dir, ".txt")
+    texts = [read_file(cleaned_dir / f) for f in file_names]
+    document_tfs = [tf(text) for text in texts]
+    idf_scores = idf(document_tfs)
+    vocabulary = sorted(idf_scores)
+
+    return {
+        "name": name,
+        "raw_dir": raw_dir,
+        "cleaned_dir": cleaned_dir,
+        "file_names": file_names,          # column order of the matrix
+        "document_tfs": document_tfs,
+        "idf": idf_scores,
+        "vocabulary": vocabulary,          # row order of the matrix
+        "matrix": tf_idf_matrix(vocabulary, document_tfs, idf_scores),
+    }
+
+
+# =====================================================================
+# 6. Part I features
+# =====================================================================
+# Each feature takes the corpus and prints its result.
+
+def show_presidents(corpus: dict) -> None:
+    names = sorted({president_name(f) for f in corpus["file_names"]})
+    print("Presidents in the corpus:")
+    for name in names:
+        print(f"  - {PRESIDENT_FIRST_NAMES.get(name, '?')} {name}")
+
+
+def show_least_important_words(corpus: dict) -> None:
+    """Words whose TF-IDF score is 0 in every document."""
+    words = [word for word, row in zip(corpus["vocabulary"], corpus["matrix"]) if sum(row) == 0]
+    print(f"{len(words)} words have a TF-IDF score of 0 in every document:\n{words}")
+
+
+def show_highest_tf_idf_words(corpus: dict, threshold: float = 0.9) -> None:
+    """Highest single cells of the matrix (a word inside one particular document)."""
+    matrix, vocabulary, file_names = corpus["matrix"], corpus["vocabulary"], corpus["file_names"]
+    highest = max(max(row) for row in matrix)
+
+    print(f"Highest TF-IDF score: {highest:.4f}")
+    print(f"Words scoring above {threshold:.0%} of it:")
+    for word, row in zip(vocabulary, matrix):
+        for document_index, score in enumerate(row):
+            if score > highest * threshold:
+                file_name = file_names[document_index]
+                print(f"  '{word}' ({score:.2f}) in {file_name} (President {president_name(file_name)})")
+
+
+def show_most_used_words_by(corpus: dict, president: str = "Chirac", top: int = 10) -> None:
+    """Most frequent words of a president, all of his speeches combined (stop words excluded)."""
+    counts = Counter()
+    for file_name, document_tf in zip(corpus["file_names"], corpus["document_tfs"]):
+        if president_name(file_name) == president:
+            counts.update(document_tf)
+
+    print(f"Most used words by President {president}:")
+    for word, count in counts.most_common(top):
+        print(f"  {word}: {count}")
+
+
+def show_who_said_nation(corpus: dict, word: str = "nation") -> None:
+    counts = Counter()
+    for file_name, document_tf in zip(corpus["file_names"], corpus["document_tfs"]):
+        if document_tf.get(word, 0) > 0:
+            counts[president_name(file_name)] += document_tf[word]
+
+    if not counts:
+        print(f"No president mentioned '{word}'.")
+        return
+    print(f"Presidents who mentioned '{word}': {dict(counts)}")
+    print(f"Most often: {counts.most_common(1)[0][0]}")
+
+
+def presidents_using(corpus: dict, words: list[str]) -> set[str]:
+    """Presidents who used at least one of the given words."""
+    return {president_name(file_name)
+            for file_name, document_tf in zip(corpus["file_names"], corpus["document_tfs"])
+            if any(word in document_tf for word in words)}
+
+
+def show_climate_and_ecology(corpus: dict) -> None:
+    climate = presidents_using(corpus, ["climat", "climatique"])
+    ecology = presidents_using(corpus, ["écologie", "écologique"])
+    print(f"Climate: {climate or 'nobody'}")
+    print(f"Ecology: {ecology or 'nobody'}")
+    print(f"Both:    {(climate & ecology) or 'nobody'}")
+
+
+# =====================================================================
+# 7. Chatbot (Part II)
+# =====================================================================
+
+def question_words_in_corpus(question_words: list[str], corpus: dict) -> list[str]:
+    """Words of the question that have a TF-IDF value in the corpus."""
+    return [word for word in question_words if word in corpus["idf"]]
+
+
+def answer_question(question: str, corpus: dict) -> str:
+    question_words = tokenize(question)
+    known_words = question_words_in_corpus(question_words, corpus)
+
+    if not known_words:
+        return "Sorry, none of the words of your question appear in the documents."
+
+    # TODO Part II, steps 3 to 7: question TF-IDF vector, cosine similarity,
+    # most relevant document, sentence extraction and response refinement.
+    return f"(Part II not finished yet) Words of your question found in the corpus: {known_words}"
+
+
+def chatbot_mode(corpus: dict) -> None:
+    print(f"\nChatbot mode ({corpus['name']}). Press Enter on an empty line to go back.")
+    while True:
+        question = input("\nYou: ").strip()
+        if not question:
+            return
+        print(f"Bot: {answer_question(question, corpus)}")
+
+
+# =====================================================================
+# 8. Menus
+# =====================================================================
+# A menu is a title and a list of (label, function) pairs. Every function
+# receives the corpus. Adding an option = adding one line to a list.
+
+PART_ONE_OPTIONS = [
+    ("Display the presidents (with first names)", show_presidents),
+    ("Least important words (TF-IDF = 0 everywhere)", show_least_important_words),
+    ("Words with the highest TF-IDF score", show_highest_tf_idf_words),
+    ("Words most used by President Chirac", show_most_used_words_by),
+    ("Who mentioned 'Nation' and who said it most", show_who_said_nation),
+    ("Who talked about climate and/or ecology", show_climate_and_ecology),
+]
+
+
+def run_menu(title: str, options: list, corpus: dict, exit_label: str = "Back") -> None:
+    """Show the menu until the user chooses 0."""
+    while True:
+        print(f"\n===== {title} =====")
+        for number, (label, _) in enumerate(options, start=1):
+            print(f"{number}. {label}")
+        print(f"0. {exit_label}")
+
+        choice = input("Your choice: ").strip()
+        if choice == "0":
+            return
+        if choice.isdigit() and 1 <= int(choice) <= len(options):
+            print()
+            options[int(choice) - 1][1](corpus)
+        else:
+            print("Invalid choice, please type one of the numbers above.")
+
+
+def part_one_menu(corpus: dict) -> None:
+    run_menu("Part I features", PART_ONE_OPTIONS, corpus)
+
+
+MAIN_OPTIONS = [
+    ("Access the Part I features", part_one_menu),
+    ("Enter chatbot mode", chatbot_mode),
+]
+
+
+def main() -> None:
+    print("Loading the corpus...")
+    corpus = build_corpus("Presidential speeches", SPEECHES_DIR, CLEANED_DIR)
+    print(f"{len(corpus['file_names'])} documents, {len(corpus['vocabulary'])} unique words.")
+
+    try:
+        run_menu(f"My First Chatbot - {corpus['name']}", MAIN_OPTIONS, corpus, exit_label="Quit")
+    except (KeyboardInterrupt, EOFError):
+        print()
+    print("À bientôt :)")
+
+
+if __name__ == "__main__":
+    main()
