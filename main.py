@@ -57,6 +57,29 @@ ABBREVIATIONS = {
 ABBREVIATION_PATTERN = re.compile(r"\b(?:(mmes|mme|mlle|dr)\.?|(mm|m)\.)(?=\s|$)")
 CONTRACTION_PATTERN = re.compile(r"\b(" + "|".join(CONTRACTIONS) + r")['’]")
 
+# Question starters in French for refining chatbot answers
+QUESTION_STARTERS = {
+    "Peux-tu": "Oui, bien sûr ! ",
+    "Pouvez-vous": "Oui, bien sûr ! ",
+    "Pourrais-tu": "Oui, bien sûr ! ",
+    "Pourriez-vous": "Oui, bien sûr ! ",
+    "Est-ce que": "Après analyse des discours, ",
+    "Qu'est-ce que": "D'après les discours, ",
+    "Qu'est-ce qui": "D'après les discours, ",
+    "Pourquoi": "Car, ",
+    "Comment": "Après analyse, ",
+    "Combien": "Selon les discours, ",
+    "Quelles": "D'après les discours, ",
+    "Quelle": "D'après les discours, ",
+    "Quels": "D'après les discours, ",
+    "Quel": "D'après les discours, ",
+    "Quand": "D'après les discours, ",
+    "Qui": "Selon les textes analysés, ",
+    "Que": "D'après les discours, ",
+    "Où": "D'après les discours, ",
+}
+
+
 
 # =====================================================================
 # 2. Text cleaning
@@ -87,9 +110,9 @@ def remove_stop_words(words: list[str], stop_words: set[str] = STOP_WORDS) -> li
     return [w for w in words if w not in stop_words]
 
 
-def tokenize(text: str) -> list[str]:
+def tokenize(text: str, stop_words: set[str] = STOP_WORDS) -> list[str]:
     """Clean a raw text (speech or question) and return its meaningful words."""
-    return remove_stop_words(clean_text(text).split())
+    return remove_stop_words(clean_text(text).split(), stop_words)
 
 
 # =====================================================================
@@ -259,25 +282,166 @@ def show_climate_and_ecology(corpus: dict) -> None:
 
 
 # =====================================================================
-# 7. Chatbot (Part II)
+#  Part II
 # =====================================================================
 
-def question_words_in_corpus(question_words: list[str], corpus: dict) -> list[str]:
-    """Words of the question that have a TF-IDF value in the corpus."""
-    return [word for word in question_words if word in corpus["idf"]]
+# 1. Tokenising the Question
+def tokenise_question(question: str, stop_words: set[str]) -> list[str]:
+    """Apply the same preprocessing as the corpus to a user question."""
+    return tokenize(question, stop_words)
+
+# 2. Finding Question Words in the Corpus
+def find_question_words_in_corpus(
+    question: str, word_list: list[str], stop_words: set[str]
+) -> list[str]:
+    """Return question tokens that exist in the corpus vocabulary."""
+    vocabulary = set(word_list)
+    question_words = tokenise_question(question, stop_words)
+    return [word for word in question_words if word in vocabulary]
+
+# 3. Calculating the Question’s TF-IDF Vector
+def calculate_question_tfidf(
+    question: str,
+    word_list: list[str],
+    idf_scores: dict[str, float],
+    stop_words: set[str],
+) -> list[float]:
+    """Compute the TF-IDF vector of length M for the user's question."""
+    question_words = find_question_words_in_corpus(question, word_list, stop_words)
+    question_tf = Counter(question_words)
+    return [question_tf.get(word, 0) * idf_scores[word] for word in word_list]
+
+# ---- 4. Calculating Similarity --------
+def dot_product(vec_a: list[float], vec_b: list[float]) -> float:
+    """Compute the dot product of two vectors of equal length."""
+    if len(vec_a) != len(vec_b):
+        raise ValueError("Vectors must have the same length to compute dot product.")
+    return sum(a * b for a, b in zip(vec_a, vec_b))
 
 
+def vector_norm(vec: list[float]) -> float:
+    """Compute the Euclidean norm (magnitude) of a vector."""
+    return math.sqrt(sum(a ** 2 for a in vec))
+
+
+def cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
+    """Compute the cosine similarity between two vectors (returns 0.0 if either norm is 0)."""
+    norm_product = vector_norm(vec_a) * vector_norm(vec_b)
+    if norm_product == 0.0:
+        return 0.0
+    return dot_product(vec_a, vec_b) / norm_product
+
+# 5. Finding the Most Relevant Document
+def find_most_relevant_document(
+    corpus: dict,
+    question_vector: list[float],
+    doc_names: list[str],
+) -> str | None:
+    best_doc = None
+    best_score = 0.0
+    doc_vectors = transpose(corpus["matrix"]) 
+
+    for doc, doc_vector in zip(doc_names, doc_vectors):
+        score = cosine_similarity(question_vector, doc_vector)
+        if score > best_score:
+            best_score = score
+            best_doc = doc
+
+    return best_doc # The returned name refers to a file in “./cleaned”
+# function that identifies the corresponding file in “./speeches” is raw_file_name() in part 1.3
+
+# 6. Generating a Response
+def get_highest_tfidf_word_in_question(
+    question_vector: list[float],
+    vocabulary: list[str],
+) -> str | None:
+    if not question_vector:
+        return None
+
+    max_score = max(question_vector)
+    if max_score == 0.0:
+        return None
+
+    best_index = question_vector.index(max_score)
+    return vocabulary[best_index]
+
+def get_sentence_with_highest_word_tfidf(
+        file_name: str, target_word: str, speeches_dir: Path=SPEECHES_DIR
+        )-> str|None:
+    if file_name != None:
+        text = read_file(speeches_dir/file_name)
+        sentences = text.split(".")
+
+        for sentece in sentences:
+            words_sentece = clean_text(sentece).split()
+            if target_word in words_sentece:
+                return sentece.strip() + "."
+    return None
+
+# 7. Refining a Response
+def refine_response(question: str, raw_sentence: str) -> str:
+    """Format the extracted sentence with a starter, capital first letter, and final period."""
+    sentence = raw_sentence.strip()
+    if not sentence:
+        return ""
+
+    # Check if the question starts with any known starter (case-insensitive)
+    question_lower = question.strip().lower()
+    starter_prefix = ""
+    for starter, template in QUESTION_STARTERS.items():
+        if question_lower.startswith(starter.lower()):
+            starter_prefix = template
+            break
+
+    if starter_prefix:
+        # Lowercase the start of the extracted sentence when the starter ends with a comma
+        if starter_prefix.endswith(", "):
+            sentence = sentence[0].lower() + sentence[1:]
+        else:
+            sentence = sentence[0].upper() + sentence[1:]
+        response = f"{starter_prefix}{sentence}"
+    else:
+        response = sentence[0].upper() + sentence[1:]
+
+    # Guarantee capital first letter and a full stop at the end
+    response = response[0].upper() + response[1:]
+    if response[-1] not in ".!?":
+        response += "."
+
+    return response
+
+# ----------------------------------------------------------
 def answer_question(question: str, corpus: dict) -> str:
-    question_words = tokenize(question)
-    known_words = question_words_in_corpus(question_words, corpus)
+    """Run the full Part II pipeline and return the refined answer."""
+    question_vector = calculate_question_tfidf(
+        question,
+        corpus["vocabulary"],
+        corpus["idf"],
+        STOP_WORDS,
+    )
 
-    if not known_words:
-        return "Sorry, none of the words of your question appear in the documents."
+    cleaned_doc = find_most_relevant_document(
+        corpus,
+        question_vector,
+        corpus["file_names"],
+    )
+    if cleaned_doc is None:
+        return "Sorry, I couldn't find any relevant document to answer your question."
 
-    # TODO Part II, steps 3 to 7: question TF-IDF vector, cosine similarity,
-    # most relevant document, sentence extraction and response refinement.
-    return f"(Part II not finished yet) Words of your question found in the corpus: {known_words}"
+    keyword = get_highest_tfidf_word_in_question(question_vector, corpus["vocabulary"])
+    if keyword is None:
+        return "Sorry, I couldn't identify a relevant keyword in your question."
 
+    original_doc = raw_file_name(cleaned_doc)
+    sentence = get_sentence_with_highest_word_tfidf(
+        original_doc,
+        keyword,
+        corpus["raw_dir"],
+    )
+    if sentence is None:
+        return f"The most relevant document is {original_doc}, but no sentence containing '{keyword}' was found."
+
+    return refine_response(question, sentence)
 
 def chatbot_mode(corpus: dict) -> None:
     print(f"\nChatbot mode ({corpus['name']}). Press Enter on an empty line to go back.")
