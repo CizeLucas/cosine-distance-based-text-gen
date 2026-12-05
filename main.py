@@ -413,6 +413,11 @@ def refine_response(question: str, raw_sentence: str) -> str:
 
     return response
 
+def ranked_question_words(question_vector: list[float], vocabulary: list[str]) -> list[str]:
+    """Ranks the question_vector words by their TfIdf score in descending order (higher ones first)"""
+    scored = [(score, word) for score, word in zip(question_vector, vocabulary) if score > 0]
+    return [word for score, word in sorted(scored, reverse=True)]
+
 # ----------------------------------------------------------
 def answer_question(question: str, corpus: dict, verbose: bool = False) -> str:
     """Run the full Part II pipeline and return the refined answer.
@@ -436,22 +441,21 @@ def answer_question(question: str, corpus: dict, verbose: bool = False) -> str:
     if verbose:
         print(f"  [Most relevant document: {original_doc}]")
 
-    keyword = get_highest_tfidf_word_in_question(question_vector, corpus["vocabulary"])
-    if keyword is None:
-        return "Sorry, I couldn't identify a relevant keyword in your question."
-
-    if verbose:
-        print(f"  [Word with the highest TF-IDF score: {keyword}]")
-
-    sentence = get_sentence_with_highest_word_tfidf(
-        original_doc,
-        keyword,
-        corpus["raw_dir"],
-    )
-    if sentence is None:
-        return f"The most relevant document is {original_doc}, but no sentence containing '{keyword}' was found."
-
-    return refine_response(question, sentence)
+    for i, keyword in enumerate(ranked_question_words(question_vector, corpus["vocabulary"])):
+        sentence = get_sentence_with_highest_word_tfidf(
+            original_doc,
+            keyword,
+            corpus["raw_dir"],
+        )
+        if sentence is not None:
+            if verbose :
+                if i == 0:
+                    print(f"  [Word with the highest TF-IDF score: {keyword}]")
+                else:
+                    print(f"  [Top word not present in the chosen document, Keyword rank {i+1} used: {keyword}]")
+            return refine_response(question, sentence)
+    
+    return f"I found {original_doc}, but no sentence matching your question."    
 
 def chatbot_mode(corpus: dict) -> None:
     print(f"\nChatbot mode ({corpus['name']}). Press Enter on an empty line to go back.")
