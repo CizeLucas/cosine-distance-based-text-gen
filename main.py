@@ -32,6 +32,9 @@ STOP_WORDS_FILE = Path("./stopwords-fr.txt")
 
 CLEANED_PREFIX = "cleaned_"
 
+# When True, the chatbot also shows the most relevant document and keyword of each question
+CHATBOT_VERBOSE = True
+
 PRESIDENT_FIRST_NAMES = {
     "Chirac": "Jacques",
     "Giscard dEstaing": "Valéry",
@@ -285,8 +288,8 @@ def show_climate_and_ecology(corpus: dict) -> None:
 #  Part II
 # =====================================================================
 
-# 1. Tokenising the Question
-def tokenise_question(question: str, stop_words: set[str]) -> list[str]:
+# 1. Tokenizing the Question
+def tokenize_question(question: str, stop_words: set[str]) -> list[str]:
     """Apply the same preprocessing as the corpus to a user question."""
     return tokenize(question, stop_words)
 
@@ -296,7 +299,7 @@ def find_question_words_in_corpus(
 ) -> list[str]:
     """Return question tokens that exist in the corpus vocabulary."""
     vocabulary = set(word_list)
-    question_words = tokenise_question(question, stop_words)
+    question_words = tokenize_question(question, stop_words)
     return [word for word in question_words if word in vocabulary]
 
 # 3. Calculating the Question’s TF-IDF Vector
@@ -411,8 +414,9 @@ def refine_response(question: str, raw_sentence: str) -> str:
     return response
 
 # ----------------------------------------------------------
-def answer_question(question: str, corpus: dict) -> str:
-    """Run the full Part II pipeline and return the refined answer."""
+def answer_question(question: str, corpus: dict, verbose: bool = False) -> str:
+    """Run the full Part II pipeline and return the refined answer.
+    With verbose=True, also print the most relevant document and the keyword of the question."""
     question_vector = calculate_question_tfidf(
         question,
         corpus["vocabulary"],
@@ -428,11 +432,17 @@ def answer_question(question: str, corpus: dict) -> str:
     if cleaned_doc is None:
         return "Sorry, I couldn't find any relevant document to answer your question."
 
+    original_doc = raw_file_name(cleaned_doc)
+    if verbose:
+        print(f"  [Most relevant document: {original_doc}]")
+
     keyword = get_highest_tfidf_word_in_question(question_vector, corpus["vocabulary"])
     if keyword is None:
         return "Sorry, I couldn't identify a relevant keyword in your question."
 
-    original_doc = raw_file_name(cleaned_doc)
+    if verbose:
+        print(f"  [Word with the highest TF-IDF score: {keyword}]")
+
     sentence = get_sentence_with_highest_word_tfidf(
         original_doc,
         keyword,
@@ -449,7 +459,7 @@ def chatbot_mode(corpus: dict) -> None:
         question = input("\nYou: ").strip()
         if not question:
             return
-        print(f"Bot: {answer_question(question, corpus)}")
+        print(f"Bot: {answer_question(question, corpus, verbose=CHATBOT_VERBOSE)}")
 
 
 # =====================================================================
