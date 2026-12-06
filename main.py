@@ -28,6 +28,8 @@ from pathlib import Path
 
 SPEECHES_DIR = Path("./speeches")
 CLEANED_DIR = Path("./cleaned")
+SDG_DIR = Path("./sdg")
+CLEANED_SDG_DIR = Path("./cleaned_sdg")  # separate folder so the two corpora never mix
 STOP_WORDS_FILE = Path("./stopwords-fr.txt")
 
 CLEANED_PREFIX = "cleaned_"
@@ -60,26 +62,33 @@ ABBREVIATIONS = {
 ABBREVIATION_PATTERN = re.compile(r"\b(?:(mmes|mme|mlle|dr)\.?|(mm|m)\.)(?=\s|$)")
 CONTRACTION_PATTERN = re.compile(r"\b(" + "|".join(CONTRACTIONS) + r")['’]")
 
-# Question starters in French for refining chatbot answers
+# Question starters in French for refining chatbot answers.
+# {source} is replaced by the corpus' source (e.g. "les discours", "les ODD").
 QUESTION_STARTERS = {
     "Peux-tu": "Oui, bien sûr ! ",
     "Pouvez-vous": "Oui, bien sûr ! ",
     "Pourrais-tu": "Oui, bien sûr ! ",
     "Pourriez-vous": "Oui, bien sûr ! ",
-    "Est-ce que": "Après analyse des discours, ",
-    "Qu'est-ce que": "D'après les discours, ",
-    "Qu'est-ce qui": "D'après les discours, ",
+    "Est-ce que": "Après analyse, ",
+    "Qu'est-ce que": "D'après {source}, ",
+    "Qu'est-ce qui": "D'après {source}, ",
     "Pourquoi": "Car, ",
     "Comment": "Après analyse, ",
-    "Combien": "Selon les discours, ",
-    "Quelles": "D'après les discours, ",
-    "Quelle": "D'après les discours, ",
-    "Quels": "D'après les discours, ",
-    "Quel": "D'après les discours, ",
-    "Quand": "D'après les discours, ",
+    "Combien": "Selon {source}, ",
+    "Quelles": "D'après {source}, ",
+    "Quelle": "D'après {source}, ",
+    "Quels": "D'après {source}, ",
+    "Quel": "D'après {source}, ",
+    "Quand": "D'après {source}, ",
     "Qui": "Selon les textes analysés, ",
-    "Que": "D'après les discours, ",
-    "Où": "D'après les discours, ",
+    "Que": "D'après {source}, ",
+    "Où": "D'après {source}, ",
+}
+
+# Topics the user can choose from: key -> (name, raw folder, cleaned folder, source used in answers)
+CORPORA = {
+    "1": ("Presidential speeches", SPEECHES_DIR, CLEANED_DIR, "les discours"),
+    "2": ("UNESCO Sustainable Development Goals", SDG_DIR, CLEANED_SDG_DIR, "les ODD"),
 }
 
 
@@ -191,7 +200,7 @@ def transpose(matrix: list[list[float]]) -> list[list[float]]:
 # computed once and stored in a dict. To support several topics later (bonus),
 # build one corpus per topic folder and pass the selected one to the menus.
 
-def build_corpus(name: str, raw_dir: Path, cleaned_dir: Path) -> dict:
+def build_corpus(name: str, raw_dir: Path, cleaned_dir: Path, source: str = "les discours") -> dict:
     create_cleaned_files(raw_dir, cleaned_dir)
 
     file_names = list_of_files(cleaned_dir, ".txt")
@@ -202,6 +211,7 @@ def build_corpus(name: str, raw_dir: Path, cleaned_dir: Path) -> dict:
 
     return {
         "name": name,
+        "source": source,                  # how answers refer to the documents
         "raw_dir": raw_dir,
         "cleaned_dir": cleaned_dir,
         "file_names": file_names,          # column order of the matrix
@@ -382,7 +392,7 @@ def get_sentence_with_highest_word_tfidf(
     return None
 
 # 7. Refining a Response
-def refine_response(question: str, raw_sentence: str) -> str:
+def refine_response(question: str, raw_sentence: str, source: str = "les discours") -> str:
     """Format the extracted sentence with a starter, capital first letter, and final period."""
     sentence = raw_sentence.strip()
     if not sentence:
@@ -393,7 +403,7 @@ def refine_response(question: str, raw_sentence: str) -> str:
     starter_prefix = ""
     for starter, template in QUESTION_STARTERS.items():
         if question_lower.startswith(starter.lower()):
-            starter_prefix = template
+            starter_prefix = template.format(source=source)
             break
 
     if starter_prefix:
@@ -451,7 +461,7 @@ def answer_question(question: str, corpus: dict, verbose: bool = False) -> str:
     if sentence is None:
         return f"The most relevant document is {original_doc}, but no sentence containing '{keyword}' was found."
 
-    return refine_response(question, sentence)
+    return refine_response(question, sentence, corpus["source"])
 
 def chatbot_mode(corpus: dict) -> None:
     print(f"\nChatbot mode ({corpus['name']}). Press Enter on an empty line to go back.")
@@ -500,19 +510,38 @@ def part_one_menu(corpus: dict) -> None:
     run_menu("Part I features", PART_ONE_OPTIONS, corpus)
 
 
-MAIN_OPTIONS = [
-    ("Access the Part I features", part_one_menu),
-    ("Enter chatbot mode", chatbot_mode),
-]
+def main_options_for(corpus: dict) -> list:
+    """The Part I features are about presidents, so they are only offered for the speeches."""
+    options = [("Enter chatbot mode", chatbot_mode)]
+    if corpus["raw_dir"] == SPEECHES_DIR:
+        options.insert(0, ("Access the Part I features", part_one_menu))
+    return options
+
+
+def choose_corpus() -> dict | None:
+    """Ask which topic to load; return its corpus, or None to quit."""
+    while True:
+        print("\n===== Choose a topic =====")
+        for key, (name, *_) in CORPORA.items():
+            print(f"{key}. {name}")
+        print("0. Quit")
+
+        choice = input("Your choice: ").strip()
+        if choice == "0":
+            return None
+        if choice in CORPORA:
+            name, raw_dir, cleaned_dir, source = CORPORA[choice]
+            print("Loading the corpus...")
+            return build_corpus(name, raw_dir, cleaned_dir, source)
+        print("Invalid choice, please type one of the numbers above.")
 
 
 def main() -> None:
-    print("Loading the corpus...")
-    corpus = build_corpus("Presidential speeches", SPEECHES_DIR, CLEANED_DIR)
-    print(f"{len(corpus['file_names'])} documents, {len(corpus['vocabulary'])} unique words.")
-
     try:
-        run_menu(f"My First Chatbot - {corpus['name']}", MAIN_OPTIONS, corpus, exit_label="Quit")
+        while (corpus := choose_corpus()) is not None:
+            print(f"{len(corpus['file_names'])} documents, {len(corpus['vocabulary'])} unique words.")
+            run_menu(f"My First Chatbot - {corpus['name']}", main_options_for(corpus),
+                     corpus, exit_label="Change topic")
     except (KeyboardInterrupt, EOFError):
         print()
     print("À bientôt :)")

@@ -64,3 +64,5 @@ target/
 
 # Notebook Checkpoints
 .ipynb_checkpoints/
+# Ignores cleaned SDG folder
+/cleaned_sdg
