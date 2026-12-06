@@ -6,7 +6,7 @@ questions = [
     "Peux-tu me dire comment une nation peut prendre soin du climat ?",
     "Pourquoi l'écologie est importante pour la France ?",
     "Quel est le rôle de la République ?",
-    "Palavra que nao existe xyz123",
+    "Comment la nation peut-elle protéger le climat et l'écologie ?",
 ]
 
 for question in questions:
